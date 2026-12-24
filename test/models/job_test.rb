@@ -216,6 +216,23 @@ class JobTest < ActiveSupport::TestCase
     end
   end
 
+  test 'archive parsing skips nested dependency directories but keeps project manifests' do
+    files = %w[
+      frontend/package.json
+      frontend/node_modules/debug/package.json
+      app/ui/bower_components/jquery/package.json
+      my_node_modules/package.json
+      test/fixtures/package.json
+    ].to_h { |path| ["pkg/#{path}", '{"dependencies":{"debug":"^4"}}'] }
+    stub_request(:get, @job.url).to_return(status: 200, body: ActiveSupport::Gzip.compress(tar_with(files)))
+
+    @job.perform_dependency_parsing
+
+    assert_equal 'complete', @job.status
+    assert_equal %w[frontend/package.json my_node_modules/package.json test/fixtures/package.json],
+      @job.reload.results['manifests'].pluck('path').sort
+  end
+
   should 'not parse through symlinks in an archive' do
     Tempfile.create(['outside', '.json']) do |outside|
       outside.write('{"dependencies":{"outside-secret":"1.0.0"}}')
