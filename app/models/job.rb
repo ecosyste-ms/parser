@@ -29,7 +29,7 @@ class Job < ApplicationRecord
   end
 
   def self.check_statuses
-    Job.where(status: ["queued", "working"]).find_each do |job|
+    Job.where(status: ["queued", "working"]).select(:id, :status, :sidekiq_id).find_each do |job|
       job.check_status(refresh: false)
     end
   end
