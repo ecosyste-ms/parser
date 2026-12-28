@@ -3,7 +3,9 @@ require 'rubygems/package'
 
 class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
   test 'submit a job' do
-    post api_v1_jobs_path(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip')
+    assert_no_queries_match(/SELECT .* FROM "jobs"/i) do
+      post api_v1_jobs_path(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip')
+    end
     assert_response :redirect
     assert_match /\/api\/v1\/jobs\//, @response.location
   end
@@ -26,7 +28,7 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
       post api_v1_jobs_path, params: { url: 'https://example.com/package.json' }
     end
 
-    job = Job.last
+    job = submitted_job
     assert_equal 'complete', job.status
     assert_equal ['package.json'], job.results['manifests'].map { |m| m['path'] }
   end
@@ -61,11 +63,15 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
         assert_response :redirect
 
         refute File.exist?('INJECTED'), 'injected command ran'
-        job = Job.last
+        job = submitted_job
         assert_equal 'complete', job.status
         yield job
       end
     end
+  end
+
+  def submitted_job
+    Job.find(File.basename(URI(response.location).path))
   end
 
   def gzipped_tarball(files)
@@ -86,6 +92,44 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
 
     assert_equal actual_response["title"], "Bad Request"
     assert_equal actual_response["details"], ["Url can't be blank"]
+  end
+
+  test 'polling an unchanged job leaves updated_at alone' do
+    job = Job.create!(url: 'https://example.com/a.zip', status: 'working', sidekiq_id: '123', updated_at: 1.minute.ago)
+    Sidekiq::Status.stubs(:status).returns(:working)
+
+    assert_no_queries_match(/UPDATE "jobs"/i) do
+      get api_v1_job_path(job)
+    end
+    assert_response :success
+    assert_equal job.updated_at.as_json, response.parsed_body['updated_at']
+    assert_equal 'working', response.parsed_body['status']
+  end
+
+  test 'a delayed poll cannot move a working job back to queued' do
+    job = Job.create!(url: 'https://example.com/a.zip', status: 'pending', sidekiq_id: '123')
+    stale = Job.find(job.id)
+    job.update!(status: 'working')
+    Job.expects(:find).with(job.id).returns(stale)
+    Sidekiq::Status.stubs(:status).returns(:queued)
+
+    get api_v1_job_path(job)
+    assert_response :success
+    assert_equal 'working', response.parsed_body['status']
+    assert_equal job.updated_at, job.reload.updated_at
+  end
+
+  test 'polling returns worker results even when Sidekiq still reports working' do
+    job = Job.create!(url: 'https://example.com/a.zip', status: 'working', sidekiq_id: '123')
+    stale = Job.find(job.id)
+    job.update!(status: 'complete', results: { manifests: [] })
+    Job.expects(:find).with(job.id).returns(stale)
+    Sidekiq::Status.stubs(:status).returns(:working)
+
+    get api_v1_job_path(job)
+    assert_response :success
+    assert_equal 'complete', response.parsed_body['status']
+    assert_equal({ 'manifests' => [] }, response.parsed_body['results'])
   end
 
   test 'shows the error status when the worker failed while the job was being loaded' do

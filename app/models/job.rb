@@ -21,7 +21,6 @@ class Job < ApplicationRecord
   ].map { |range| IPAddr.new(range) }
 
   validates_presence_of :url
-  validates_uniqueness_of :id
 
   scope :status, ->(status) { where(status: status) }
 
@@ -30,17 +29,20 @@ class Job < ApplicationRecord
   end
 
   def self.check_statuses
-    Job.where(status: ["queued", "working"]).find_each(&:check_status)
+    Job.where(status: ["queued", "working"]).select(:id, :status, :sidekiq_id).find_each do |job|
+      job.check_status(refresh: false)
+    end
   end
 
-  def check_status
+  def check_status(refresh: true)
     return if sidekiq_id.blank?
     return if finished?
-    # conditional so a stale record cannot replace the status the worker has since written
-    Job.where(id: id)
-       .where("status IS NULL OR status NOT IN (?)", FINISHED_STATUSES)
-       .update_all(status: fetch_status.to_s, updated_at: Time.current)
-    reload
+    current_status = fetch_status.to_s
+    if current_status != status
+      Job.where(id: id, status: status).update_all(status: current_status, updated_at: Time.current)
+    end
+    # The worker may have finished before Sidekiq reports the change.
+    reload if refresh
   end
 
   def fetch_status

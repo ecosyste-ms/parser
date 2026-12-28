@@ -4,11 +4,25 @@ require "rubygems/package"
 class JobTest < ActiveSupport::TestCase
   context 'validations' do
     should validate_presence_of(:url)
-    should validate_uniqueness_of(:id).case_insensitive
   end
 
   setup do
     @job = Job.create(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip', sidekiq_id: '123', ip: '123.456.78.9')
+  end
+
+  test 'check_statuses updates changed jobs without reloading each job' do
+    @job.update!(status: 'queued')
+    working = Job.create!(url: 'https://example.com/b.zip', status: 'working', sidekiq_id: '456')
+    Sidekiq::Status.expects(:status).with('123').returns(:working)
+    Sidekiq::Status.expects(:status).with('456').returns(:working)
+
+    Job.where(id: [@job.id, working.id]).scoping do
+      assert_no_queries_match(/SELECT .*"jobs"\.(\*|"results") FROM "jobs"/i) do
+        assert_queries_match(/SELECT .* FROM "jobs"/i, count: 1) { Job.check_statuses }
+      end
+    end
+    assert_equal 'working', @job.reload.status
+    assert_equal working.updated_at, working.reload.updated_at
   end
 
   test 'check_status' do
