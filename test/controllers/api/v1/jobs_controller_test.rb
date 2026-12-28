@@ -106,6 +106,19 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 'working', response.parsed_body['status']
   end
 
+  test 'a delayed poll cannot move a working job back to queued' do
+    job = Job.create!(url: 'https://example.com/a.zip', status: 'pending', sidekiq_id: '123')
+    stale = Job.find(job.id)
+    job.update!(status: 'working')
+    Job.expects(:find).with(job.id).returns(stale)
+    Sidekiq::Status.stubs(:status).returns(:queued)
+
+    get api_v1_job_path(job)
+    assert_response :success
+    assert_equal 'working', response.parsed_body['status']
+    assert_equal job.updated_at, job.reload.updated_at
+  end
+
   test 'polling returns worker results even when Sidekiq still reports working' do
     job = Job.create!(url: 'https://example.com/a.zip', status: 'working', sidekiq_id: '123')
     stale = Job.find(job.id)

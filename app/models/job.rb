@@ -39,9 +39,7 @@ class Job < ApplicationRecord
     return if finished?
     current_status = fetch_status.to_s
     if current_status != status
-      Job.where(id: id)
-         .where("status IS NULL OR status NOT IN (?)", FINISHED_STATUSES)
-         .update_all(status: current_status, updated_at: Time.current)
+      Job.where(id: id, status: status).update_all(status: current_status, updated_at: Time.current)
     end
     # The worker may have finished before Sidekiq reports the change.
     reload if refresh
