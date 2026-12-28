@@ -26,7 +26,13 @@ class Job < ApplicationRecord
   scope :status, ->(status) { where(status: status) }
 
   def self.clean_up
-    Job.status(["complete",'error']).where('created_at < ?', 1.week.ago).in_batches.delete_all
+    expired = status(FINISHED_STATUSES).where('created_at < ?', 1.week.ago)
+    loop do
+      ids = expired.order(:created_at).limit(1_000).pluck(:id)
+      break if ids.empty?
+
+      expired.where(id: ids).delete_all
+    end
   end
 
   def self.check_statuses
