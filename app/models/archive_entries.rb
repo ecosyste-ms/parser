@@ -23,6 +23,7 @@ class ArchiveEntries
     IO.popen(["bsdtar", "-cf", "-", "@#{@path}"], "rb", err: File::NULL) do |source|
       remaining = @limit
       buffer = ''.b
+      paths = {}
       loop do
         block = source.read(BLOCK_SIZE)
         raise NeedsExtraction unless block&.bytesize == BLOCK_SIZE
@@ -35,7 +36,9 @@ class ArchiveEntries
         remaining -= unread
         raise_limit if remaining.negative?
 
-        if header.typeflag == "0" && (path = relative_path(header))
+        path = relative_path(header)
+        record_path(paths, path, header.typeflag == "5" ? :directory : :file) if path
+        if path && header.typeflag == "0"
           reader = lambda do
             data = source.read(header.size)
             raise NeedsExtraction unless data&.bytesize == header.size
@@ -59,6 +62,20 @@ class ArchiveEntries
     raise NeedsExtraction unless $?.success?
   end
 
+  def record_path(paths, path, kind)
+    loop do
+      previous = paths[path]
+      return if previous == kind
+      raise NeedsExtraction if previous
+
+      paths[path.freeze] = kind
+      # Archives can omit directory entries.
+      return unless path.include?("/")
+      path = File.dirname(path)
+      kind = :directory
+    end
+  end
+
   def parse_header(block)
     name, size, typeflag, prefix = block.unpack(HEADER_FIELDS)
     # Let bsdtar resolve links and extended metadata.
@@ -73,6 +90,7 @@ class ArchiveEntries
     raise NeedsExtraction unless path.valid_encoding?
     root, _, relative = path.partition("/")
     raise NeedsExtraction if root.empty? || root == "." || root == ".."
+    relative.delete_suffix!("/") if header.typeflag == "5"
     return if relative.empty?
     raise NeedsExtraction unless Bibliothecary.runner.normalized_entry_path?(relative)
     relative

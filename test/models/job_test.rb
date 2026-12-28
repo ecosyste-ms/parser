@@ -246,6 +246,19 @@ class JobTest < ActiveSupport::TestCase
       assert_match 'Job::ExtractError', @job.results['error']
     end
 
+    should 'count ignored files towards the limit after a symlink forces extraction' do
+      io = StringIO.new
+      Gem::Package::TarWriter.new(io) do |tar|
+        tar.add_symlink('pkg/link', 'file', 0777)
+        tar.add_file_simple('pkg/node_modules/lib/data', 0644, 64.kilobytes) { |f| f.write('x' * 64.kilobytes) }
+      end
+      stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(io.string))
+
+      with_limit(:MAX_EXTRACTED_SIZE, 20.kilobytes) { @job.perform_dependency_parsing }
+      assert_equal 'error', @job.status
+      assert_match 'Job::ExtractError', @job.results['error']
+    end
+
     should 'refuse archives that unpack past the limit' do
       [file_fixture('main.zip').binread, ActiveSupport::Gzip.compress(tar_with('pkg/package.json' => '{}', 'pkg/big' => "\0" * 5.megabytes))].each do |body|
         job = Job.create(url: 'https://example.com/archive')
@@ -267,6 +280,7 @@ class JobTest < ActiveSupport::TestCase
 
   test 'streams past unrelated files and associates a lockfile before its manifest' do
     body = tar_with(
+      'pkg/z/package.json' => '{}',
       'pkg/app/package-lock.json' => '{"lockfileVersion":3,"packages":{}}',
       'pkg/assets/blob' => 'x' * 150_001,
       'pkg/app/package.json' => '{"dependencies":{"debug":"^4"}}',
@@ -278,10 +292,57 @@ class JobTest < ActiveSupport::TestCase
     @job.perform_dependency_parsing
 
     assert_equal 'complete', @job.status
-    manifests = @job.reload.results.fetch('manifests').index_by { |m| m['path'] }
-    assert_equal %w[app/package-lock.json app/package.json], manifests.keys.sort
-    assert_equal ['app/package-lock.json'], manifests.fetch('app/package.json')['related_paths']
-    assert_equal ['debug'], manifests.fetch('app/package.json')['dependencies'].pluck('name')
+    manifests = @job.reload.results.fetch('manifests')
+    assert_equal %w[app/package-lock.json app/package.json z/package.json], manifests.pluck('path')
+    assert_equal extracted_paths(ActiveSupport::Gzip.compress(body)), manifests.pluck('path')
+    assert_equal ['app/package-lock.json'], manifests[1]['related_paths']
+    assert_equal ['debug'], manifests[1]['dependencies'].pluck('name')
+  end
+
+  test 'file and directory collisions after root stripping match disk extraction' do
+    files = { 'a/package.json/README' => 'text', 'b/package.json' => '{}' }
+    [files, files.to_a.reverse.to_h].each do |entries|
+      body = ActiveSupport::Gzip.compress(tar_with(entries))
+      stub_request(:get, @job.url).to_return(body: body)
+      @job.perform_dependency_parsing
+      assert_equal 'complete', @job.status
+      assert_equal extracted_paths(body), @job.reload.results.fetch('manifests').pluck('path')
+    end
+  end
+
+  test 'an explicit directory colliding with a file requires extraction' do
+    io = StringIO.new
+    Gem::Package::TarWriter.new(io) do |tar|
+      tar.add_file_simple('a/package.json', 0644, 2) { |f| f.write('{}') }
+      tar.mkdir('b/package.json/', 0755)
+    end
+    Dir.mktmpdir do |dir|
+      path = @job.working_directory(dir)
+      File.binwrite(path, ActiveSupport::Gzip.compress(io.string))
+      assert_raises(ArchiveEntries::NeedsExtraction) do
+        ArchiveEntries.new(path, Job::MAX_EXTRACTED_SIZE).each { |_, _| }
+      end
+    end
+  end
+
+  test 'repeated files after root stripping still stream with the last contents' do
+    body = tar_with('a/package.json' => '{}', 'b/package.json' => '{"dependencies":{"debug":"^4"}}')
+    stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+    @job.expects(:extract_archive).never
+    @job.perform_dependency_parsing
+    manifests = @job.reload.results.fetch('manifests')
+    assert_equal ['package.json'], manifests.pluck('path')
+    assert_equal ['debug'], manifests.first['dependencies'].pluck('name')
+  end
+
+  def extracted_paths(body)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'download')
+      File.binwrite(path, body)
+      destination = File.join(dir, 'archive')
+      Job.new.extract_archive(path, destination)
+      Bibliothecary.analyse(destination).pluck(:path)
+    end
   end
 
   test 'streams a manifest with a split ustar path after a full block' do
