@@ -120,22 +120,18 @@ class Job < ApplicationRecord
   # counted before it reaches disk; rlimit_fsize covers sparse entries.
   def extract_archive(path, destination)
     FileUtils.mkdir(destination)
-    extracted = 0
 
     IO.popen(["bsdtar", "-cf", "-", "@#{path}"], "rb", err: File::NULL) do |source|
       IO.popen(["bsdtar", "--strip-components=1", "-xf", "-", "-C", destination], "wb", err: File::NULL, rlimit_fsize: MAX_EXTRACTED_SIZE) do |sink|
-        while (chunk = source.read(1.megabyte))
-          extracted += chunk.bytesize
-          break if extracted > MAX_EXTRACTED_SIZE
-          sink.write(chunk)
+        copied = IO.copy_stream(source, sink, MAX_EXTRACTED_SIZE)
+        if copied == MAX_EXTRACTED_SIZE && !source.eof?
+          raise ExtractError, "archive unpacks to more than #{MAX_EXTRACTED_SIZE} bytes"
         end
       rescue Errno::EPIPE
         # extractor exited early; its exit status is checked below
       end
       raise ExtractError, "archive contains a file larger than #{MAX_EXTRACTED_SIZE} bytes" if $?.signaled?
     end
-
-    raise ExtractError, "archive unpacks to more than #{MAX_EXTRACTED_SIZE} bytes" if extracted > MAX_EXTRACTED_SIZE
 
     # symlinks could point the parser at files outside the archive
     Dir.glob("**/*", File::FNM_DOTMATCH, base: destination).each do |entry|
