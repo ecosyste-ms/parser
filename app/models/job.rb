@@ -293,12 +293,20 @@ class Job < ApplicationRecord
         "action.yaml",
         ".github/workflows/*.yml",
         ".github/workflows/*.yaml",
+        ".github/workflows/actions.lock",
+      ],
+      asdf: [
+        ".tool-versions"
       ],
       bentoml: [
         "bentofile.yaml"
       ],
       bower: [
         "bower.json"
+      ],
+      buf: [
+        "buf.yaml",
+        "buf.lock"
       ],
       cargo: [
         "Cargo.toml",
@@ -329,6 +337,7 @@ class Job < ApplicationRecord
       conda: [
         "environment.yml",
         "environment.yaml",
+        "conda-lock.yml",
       ],
       cpan: [
         "META.json",
@@ -348,6 +357,9 @@ class Job < ApplicationRecord
         "Dockerfile",
         "docker-compose*.yml",
         "docker-compose*.yaml",
+        "compose.yml",
+        "compose.yaml",
+        "Dockerfile.*",
       ],
       dub: [
         "dub.json",
@@ -359,7 +371,11 @@ class Job < ApplicationRecord
       elm: [
         "elm-package.json",
         "elm_dependencies.json",
-        "elm-stuff/exact-dependencies.json"
+        "elm-stuff/exact-dependencies.json",
+        "elm.json"
+      ],
+      git: [
+        ".gitmodules"
       ],
       go: [
         "glide.yaml",
@@ -381,6 +397,12 @@ class Job < ApplicationRecord
       ],
       haxelib: [
         "haxelib.json"
+      ],
+      helm: [
+        "Chart.yaml",
+        "Chart.lock",
+        "requirements.yaml",
+        "requirements.lock"
       ],
       hex: [
         "mix.exs",
@@ -436,7 +458,10 @@ class Job < ApplicationRecord
         "paket.lock",
         "*.csproj",
         "project.assets.json",
-        "*.deps.json"
+        "*.deps.json",
+        "*.vbproj",
+        "*.fsproj",
+        "Directory.Packages.props"
       ],
       ollama: [
         "Modelfile"
@@ -444,6 +469,10 @@ class Job < ApplicationRecord
       packagist: [
         "composer.json",
         "composer.lock"
+      ],
+      "pre-commit": [
+        ".pre-commit-config.yaml",
+        "prek.toml"
       ],
       pub: [
         "pubspec.yaml",
@@ -464,7 +493,9 @@ class Job < ApplicationRecord
         "poetry.lock",
         "pylock*.toml",
         "pdm.lock",
-        "uv.lock"
+        "uv.lock",
+        "requirements.yaml",
+        "requirements.lock"
       ],
       rubygems: [
         "Gemfile",
