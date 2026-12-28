@@ -182,12 +182,13 @@ class Job < ApplicationRecord
     path = working_directory(dir)
     target = url
     response = nil
+    digest = Digest::SHA256.new
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
 
     (MAX_REDIRECTS + 1).times do
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise DownloadLimitError, "download timed out" if remaining <= 0
-      response = fetch(target, path, timeout: remaining, max_size: max_size)
+      response = fetch(target, path, digest: digest, timeout: remaining, max_size: max_size)
       raise DownloadLimitError, "download timed out" if response.timed_out?
       break unless REDIRECT_CODES.include?(response.code)
       location = response.headers && response.headers["Location"]
@@ -198,11 +199,11 @@ class Job < ApplicationRecord
     raise DownloadError, "too many redirects" if REDIRECT_CODES.include?(response.code)
     raise DownloadError, "unexpected response #{response.code}" unless response.code == 200
 
-    Digest::SHA256.file(path).hexdigest
+    digest.hexdigest
   end
 
   # Redirects are followed by the caller so every hop gets the same checks.
-  def fetch(target, path, timeout:, max_size:)
+  def fetch(target, path, digest:, timeout:, max_size:)
     uri = URI.parse(target)
     raise DownloadError, "unsupported url" unless uri.is_a?(URI::HTTP) && uri.hostname.present?
 
@@ -219,6 +220,7 @@ class Job < ApplicationRecord
         next unless streamed.code == 200
         size += chunk.bytesize
         next :abort if size > max_size
+        digest.update(chunk)
         file.write(chunk)
       end
       request.run

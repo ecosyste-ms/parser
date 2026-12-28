@@ -103,6 +103,7 @@ class JobTest < ActiveSupport::TestCase
       .to_return({ status: 200, body: file_fixture('main.zip') })
 
     Dir.mktmpdir do |dir|
+      Digest::SHA256.expects(:file).never
       sha256 = @job.download_file(dir)
       assert_equal sha256, '826d05d1869c3aa66dce47e6f79fc6800f72d34b706adba1eecd0d2d5e98e17b'
     end
@@ -142,7 +143,7 @@ class JobTest < ActiveSupport::TestCase
     end
 
     should 'follow a redirect to a public address' do
-      stub_request(:get, @job.url).to_return(status: 302, headers: { 'Location' => '/mirror/main.zip' })
+      stub_request(:get, @job.url).to_return(status: 302, headers: { 'Location' => '/mirror/main.zip' }, body: 'Redirecting')
       stub_request(:get, 'https://github.com/mirror/main.zip').to_return(status: 200, body: file_fixture('main.zip'))
       @job.perform_dependency_parsing
       assert_equal 'complete', @job.status
