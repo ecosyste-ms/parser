@@ -6,6 +6,7 @@ class Job < ApplicationRecord
   class ExtractError < StandardError; end
 
   FINISHED_STATUSES = ["complete", "error"]
+  PARSER_REVISION = Bundler.locked_gems.dependencies.fetch("ecosystems-bibliothecary").source.revision
   ARCHIVE_MIME_TYPES = ["application/zip", "application/java-archive", "application/gzip"]
   DOWNLOAD_TIMEOUT = 60
   INLINE_TIMEOUT = 10
@@ -83,14 +84,14 @@ class Job < ApplicationRecord
         return parse_dependencies_async if inline && archive
 
         # single file results depend on the url's filename, so only archives are reused
-        if archive && (existing_job = Job.find_by(sha256: sha256, status: 'complete'))
+        if archive && (existing_job = Job.find_by(sha256: sha256, status: 'complete', parser_revision: PARSER_REVISION))
           results = existing_job.results
         else
           Timeout::timeout(5.minutes) do
             results = parse_dependencies(dir, content_type)
           end
         end
-        update!(results: results, status: 'complete', sha256: sha256)
+        update!(results: results, status: 'complete', sha256: sha256, parser_revision: PARSER_REVISION)
       end
     rescue => e
       return parse_dependencies_async if inline && e.is_a?(DownloadLimitError)

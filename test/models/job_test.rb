@@ -356,8 +356,24 @@ class JobTest < ActiveSupport::TestCase
   end
 
   context 'existing results' do
+    [nil, 'a' * 40].each do |revision|
+      should "reparse archives with #{revision ? 'a different' : 'no'} parser revision" do
+        chart = "apiVersion: v2\nname: demo\nversion: 0.1.0\ndependencies:\n  - name: redis\n    version: 1.2.3\n"
+        archive = ActiveSupport::Gzip.compress(tar_with('app/Chart.yaml' => chart))
+        stub_request(:get, @job.url).to_return(status: 200, body: archive)
+        Job.create!(url: @job.url, sha256: Digest::SHA256.hexdigest(archive), status: 'complete',
+                    parser_revision: revision, results: { manifests: [] })
+
+        ParseDependenciesWorker.new.perform(@job.id)
+
+        assert_equal ['Chart.yaml'], @job.reload.results.fetch('manifests').pluck('path')
+        assert_equal Job::PARSER_REVISION, @job.parser_revision
+      end
+    end
+
     should 'reuse existing results' do
       @existing_job = Job.create(
+        parser_revision: Job::PARSER_REVISION,
         url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip',
         sidekiq_id: '123',
         ip: '123.456.78.9',
@@ -371,10 +387,12 @@ class JobTest < ActiveSupport::TestCase
 
       @job.perform_dependency_parsing
       assert_equal @job.results, @existing_job.results
+      assert_equal Job::PARSER_REVISION, @job.reload.parser_revision
     end
 
     should 'not reuse existing results that errored' do
       @existing_job = Job.create(
+        parser_revision: Job::PARSER_REVISION,
         url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip',
         sidekiq_id: '123',
         ip: '123.456.78.9',
