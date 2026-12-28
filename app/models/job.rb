@@ -35,10 +35,13 @@ class Job < ApplicationRecord
   def check_status
     return if sidekiq_id.blank?
     return if finished?
-    # conditional so a stale record cannot replace the status the worker has since written
+    current_status = fetch_status.to_s
+    # The worker may have finished before Sidekiq reports the change.
+    return reload if current_status == status
+
     Job.where(id: id)
        .where("status IS NULL OR status NOT IN (?)", FINISHED_STATUSES)
-       .update_all(status: fetch_status.to_s, updated_at: Time.current)
+       .update_all(status: current_status, updated_at: Time.current)
     reload
   end
 

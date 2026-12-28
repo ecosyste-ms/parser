@@ -90,6 +90,31 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
     assert_equal actual_response["details"], ["Url can't be blank"]
   end
 
+  test 'polling an unchanged job leaves updated_at alone' do
+    job = Job.create!(url: 'https://example.com/a.zip', status: 'working', sidekiq_id: '123', updated_at: 1.minute.ago)
+    Sidekiq::Status.stubs(:status).returns(:working)
+
+    assert_no_queries_match(/UPDATE "jobs"/i) do
+      get api_v1_job_path(job)
+    end
+    assert_response :success
+    assert_equal job.updated_at.as_json, response.parsed_body['updated_at']
+    assert_equal 'working', response.parsed_body['status']
+  end
+
+  test 'polling returns worker results even when Sidekiq still reports working' do
+    job = Job.create!(url: 'https://example.com/a.zip', status: 'working', sidekiq_id: '123')
+    stale = Job.find(job.id)
+    job.update!(status: 'complete', results: { manifests: [] })
+    Job.expects(:find).with(job.id).returns(stale)
+    Sidekiq::Status.stubs(:status).returns(:working)
+
+    get api_v1_job_path(job)
+    assert_response :success
+    assert_equal 'complete', response.parsed_body['status']
+    assert_equal({ 'manifests' => [] }, response.parsed_body['results'])
+  end
+
   test 'shows the error status when the worker failed while the job was being loaded' do
     job = Job.create(url: 'https://example.com/a.zip', status: 'working', sidekiq_id: '123')
     stale = Job.find(job.id)
