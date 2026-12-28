@@ -3,7 +3,9 @@ require 'rubygems/package'
 
 class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
   test 'submit a job' do
-    post api_v1_jobs_path(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip')
+    assert_no_queries_match(/SELECT .* FROM "jobs"/i) do
+      post api_v1_jobs_path(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip')
+    end
     assert_response :redirect
     assert_match /\/api\/v1\/jobs\//, @response.location
   end

@@ -4,7 +4,6 @@ require "rubygems/package"
 class JobTest < ActiveSupport::TestCase
   context 'validations' do
     should validate_presence_of(:url)
-    should validate_uniqueness_of(:id).case_insensitive
   end
 
   setup do

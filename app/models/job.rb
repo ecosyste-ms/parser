@@ -21,7 +21,6 @@ class Job < ApplicationRecord
   ].map { |range| IPAddr.new(range) }
 
   validates_presence_of :url
-  validates_uniqueness_of :id
 
   scope :status, ->(status) { where(status: status) }
 
