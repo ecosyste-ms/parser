@@ -103,9 +103,7 @@ class Job < ApplicationRecord
 
     case content_type
     when *ARCHIVE_MIME_TYPES
-      destination = File.join([dir, 'archive'])
-      extract_archive(path, destination)
-      results = Bibliothecary.analyse(destination)
+      results = analyse_archive(path, File.join(dir, 'archive'))
     when "text/plain", "application/json" # TODO there will be other mime types that need to be supported here
       results = Bibliothecary.analyse_file(basename, File.open(path).read)
     else
@@ -113,6 +111,13 @@ class Job < ApplicationRecord
     end
 
     return { manifests: results.map{|m| normalize_manifest(m) }}
+  end
+
+  def analyse_archive(path, destination)
+    Bibliothecary.analyse_entries(ArchiveEntries.new(path, MAX_EXTRACTED_SIZE))
+  rescue ArchiveEntries::NeedsExtraction
+    extract_archive(path, destination)
+    Bibliothecary.analyse(destination)
   end
 
   def extract_archive(path, destination)

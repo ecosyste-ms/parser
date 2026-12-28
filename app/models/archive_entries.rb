@@ -1,0 +1,84 @@
+# frozen_string_literal: true
+
+require 'rubygems/package'
+
+class ArchiveEntries
+  class NeedsExtraction < StandardError; end
+
+  BLOCK_SIZE = 512
+  # Offsets in the ustar headers emitted by bsdtar.
+  HEADER_FIELDS = "Z100@124A12@156a1@345Z155"
+  Header = Struct.new(:name, :size, :typeflag, :prefix) do
+    def full_name
+      prefix.empty? ? name : File.join(prefix, name)
+    end
+  end
+
+  def initialize(path, limit)
+    @path = path
+    @limit = limit
+  end
+
+  def each
+    IO.popen(["bsdtar", "-cf", "-", "@#{@path}"], "rb", err: File::NULL) do |source|
+      remaining = @limit
+      buffer = ''.b
+      loop do
+        block = source.read(BLOCK_SIZE)
+        raise NeedsExtraction unless block&.bytesize == BLOCK_SIZE
+        remaining -= BLOCK_SIZE
+        raise_limit if remaining.negative?
+        break if block == Gem::Package::TarHeader::EMPTY_HEADER
+
+        header = parse_header(block)
+        unread = header.size + (-header.size % BLOCK_SIZE)
+        remaining -= unread
+        raise_limit if remaining.negative?
+
+        if header.typeflag == "0" && (path = relative_path(header))
+          reader = lambda do
+            data = source.read(header.size)
+            raise NeedsExtraction unless data&.bytesize == header.size
+            unread -= header.size
+            data
+          end
+          yield path, reader
+        end
+
+        while unread.positive?
+          chunk = source.read([unread, 64.kilobytes].min, buffer)
+          raise NeedsExtraction unless chunk
+          unread -= chunk.bytesize
+        end
+      end
+
+      # Count the padding after the end marker just as extraction does.
+      IO.copy_stream(source, File::NULL, remaining)
+      raise_limit unless source.eof?
+    end
+    raise NeedsExtraction unless $?.success?
+  end
+
+  def parse_header(block)
+    name, size, typeflag, prefix = block.unpack(HEADER_FIELDS)
+    # Let bsdtar resolve links and extended metadata.
+    raise NeedsExtraction unless typeflag == "0" || typeflag == "5"
+    Header.new(name, Gem::Package::TarHeader.strict_oct(size), typeflag, prefix)
+  rescue ArgumentError
+    raise NeedsExtraction
+  end
+
+  def relative_path(header)
+    path = header.full_name.force_encoding(Encoding::UTF_8)
+    raise NeedsExtraction unless path.valid_encoding?
+    root, _, relative = path.partition("/")
+    raise NeedsExtraction if root.empty? || root == "." || root == ".."
+    return if relative.empty?
+    raise NeedsExtraction unless Bibliothecary.runner.normalized_entry_path?(relative)
+    relative
+  end
+
+  def raise_limit
+    raise Job::ExtractError, "archive unpacks to more than #{@limit} bytes"
+  end
+end

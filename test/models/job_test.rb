@@ -49,6 +49,7 @@ class JobTest < ActiveSupport::TestCase
   test 'parse_dependencies' do
     Dir.mktmpdir do |dir|
       FileUtils.cp(File.join(file_fixture_path, 'main.zip'), @job.working_directory(dir))
+      @job.expects(:extract_archive).never
       results = @job.parse_dependencies(dir)
 
       assert_equal results[:manifests], [
@@ -223,6 +224,19 @@ class JobTest < ActiveSupport::TestCase
   end
 
   context 'extraction limit' do
+    should 'count trailing tar padding and accept the exact limit' do
+      path = file_fixture('main.zip')
+      size = IO.popen(['bsdtar', '-cf', '-', "@#{path}"], 'rb') { |io| io.read.bytesize }
+      stub_request(:get, @job.url).to_return(body: path.binread)
+      @job.expects(:extract_archive).never
+
+      with_limit(:MAX_EXTRACTED_SIZE, size - 1) { @job.perform_dependency_parsing }
+      assert_equal 'error', @job.status
+      assert_match 'Job::ExtractError', @job.results['error']
+      with_limit(:MAX_EXTRACTED_SIZE, size) { @job.perform_dependency_parsing }
+      assert_equal 'complete', @job.status
+    end
+
     should 'count skipped dependencies towards the extraction limit' do
       body = tar_with('pkg/node_modules/lib/data' => 'x' * 64.kilobytes)
       stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
@@ -248,6 +262,60 @@ class JobTest < ActiveSupport::TestCase
       job.perform_dependency_parsing
       assert_equal 'complete', job.status
       assert_equal ['package.json'], job.results['manifests'].map { |m| m['path'] }
+    end
+  end
+
+  test 'streams past unrelated files and associates a lockfile before its manifest' do
+    body = tar_with(
+      'pkg/app/package-lock.json' => '{"lockfileVersion":3,"packages":{}}',
+      'pkg/assets/blob' => 'x' * 150_001,
+      'pkg/app/package.json' => '{"dependencies":{"debug":"^4"}}',
+      'package.json' => '{}'
+    )
+    stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+    @job.expects(:extract_archive).never
+
+    @job.perform_dependency_parsing
+
+    assert_equal 'complete', @job.status
+    manifests = @job.reload.results.fetch('manifests').index_by { |m| m['path'] }
+    assert_equal %w[app/package-lock.json app/package.json], manifests.keys.sort
+    assert_equal ['app/package-lock.json'], manifests.fetch('app/package.json')['related_paths']
+    assert_equal ['debug'], manifests.fetch('app/package.json')['dependencies'].pluck('name')
+  end
+
+  test 'streams a manifest with a split ustar path after a full block' do
+    path = "#{'a' * 96}/package.json"
+    body = tar_with('pkg/assets/data' => 'x' * 512, "pkg/#{path}" => '{}')
+    stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+    @job.expects(:extract_archive).never
+
+    @job.perform_dependency_parsing
+
+    assert_equal 'complete', @job.status
+    assert_equal [path], @job.reload.results.fetch('manifests').pluck('path')
+  end
+
+  test 'a space at the end of an archive name does not turn it into a manifest' do
+    body = tar_with('pkg/package.json ' => '{}', 'pkg/sub/package.json' => '{}')
+    stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+    @job.expects(:extract_archive).never
+    @job.perform_dependency_parsing
+    assert_equal 'complete', @job.status
+    assert_equal ['sub/package.json'], @job.reload.results.fetch('manifests').pluck('path')
+  end
+
+  test 'retains long manifest paths stored in extended archive headers' do
+    path = "#{'a' * 120}/#{'b' * 120}/package.json"
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, 'pkg', path)
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, '{}')
+      body = IO.popen(['bsdtar', '--format', 'pax', '-czf', '-', '-C', dir, "pkg/#{path}"], 'rb', &:read)
+      stub_request(:get, @job.url).to_return(body: body)
+      @job.perform_dependency_parsing
+      assert_equal 'complete', @job.status
+      assert_equal [path], @job.reload.results.fetch('manifests').pluck('path')
     end
   end
 
