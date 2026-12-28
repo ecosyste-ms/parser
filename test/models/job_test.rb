@@ -223,6 +223,15 @@ class JobTest < ActiveSupport::TestCase
   end
 
   context 'extraction limit' do
+    should 'count skipped dependencies towards the extraction limit' do
+      body = tar_with('pkg/node_modules/lib/data' => 'x' * 64.kilobytes)
+      stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+
+      with_limit(:MAX_EXTRACTED_SIZE, 20.kilobytes) { @job.perform_dependency_parsing }
+      assert_equal 'error', @job.status
+      assert_match 'Job::ExtractError', @job.results['error']
+    end
+
     should 'refuse archives that unpack past the limit' do
       [file_fixture('main.zip').binread, ActiveSupport::Gzip.compress(tar_with('pkg/package.json' => '{}', 'pkg/big' => "\0" * 5.megabytes))].each do |body|
         job = Job.create(url: 'https://example.com/archive')
@@ -239,6 +248,37 @@ class JobTest < ActiveSupport::TestCase
       job.perform_dependency_parsing
       assert_equal 'complete', job.status
       assert_equal ['package.json'], job.results['manifests'].map { |m| m['path'] }
+    end
+  end
+
+  test 'extraction skips dependency files below the stripped archive root' do
+    files = %w[package.json node_modules/lib/index.js app/bower_components/lib/index.js].to_h do |path|
+      ["node_modules/#{path}", '{}']
+    end
+    Dir.mktmpdir do |dir|
+      path = @job.working_directory(dir)
+      File.binwrite(path, ActiveSupport::Gzip.compress(tar_with(files)))
+      destination = File.join(dir, 'archive')
+      @job.extract_archive(path, destination)
+
+      assert File.file?(File.join(destination, 'package.json'))
+      assert_empty Dir.glob('**/index.js', base: destination)
+    end
+  end
+
+  test 'parses a project manifest hardlinked to an ignored dependency' do
+    Dir.mktmpdir do |dir|
+      target = 'pkg/node_modules/lib/package.json'
+      FileUtils.mkdir_p(File.dirname(File.join(dir, target)))
+      File.write(File.join(dir, target), '{"dependencies":{"debug":"^4"}}')
+      File.link(File.join(dir, target), File.join(dir, 'pkg/package.json'))
+      body = IO.popen(['bsdtar', '-czf', '-', '-C', dir, target, 'pkg/package.json'], 'rb', &:read)
+      stub_request(:get, @job.url).to_return(body: body)
+
+      @job.perform_dependency_parsing
+      assert_equal 'complete', @job.status
+      assert_equal ['package.json'], @job.results['manifests'].pluck('path')
+      assert_equal ['debug'], @job.results['manifests'].first['dependencies'].pluck('name')
     end
   end
 
