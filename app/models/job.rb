@@ -78,7 +78,8 @@ class Job < ApplicationRecord
       Dir.mktmpdir do |dir|
         limits = inline ? { timeout: INLINE_TIMEOUT, max_size: INLINE_MAX_SIZE } : {}
         sha256 = download_file(dir, **limits)
-        archive = archive?(working_directory(dir))
+        content_type = mime_type(working_directory(dir))
+        archive = ARCHIVE_MIME_TYPES.include?(content_type)
         return parse_dependencies_async if inline && archive
 
         # single file results depend on the url's filename, so only archives are reused
@@ -86,7 +87,7 @@ class Job < ApplicationRecord
           results = existing_job.results
         else
           Timeout::timeout(5.minutes) do
-            results = parse_dependencies(dir)
+            results = parse_dependencies(dir, content_type)
           end
         end
         update!(results: results, status: 'complete', sha256: sha256)
@@ -97,14 +98,10 @@ class Job < ApplicationRecord
     end
   end
 
-  def archive?(path)
-    ARCHIVE_MIME_TYPES.include?(mime_type(path))
-  end
-
-  def parse_dependencies(dir)
+  def parse_dependencies(dir, content_type = mime_type(working_directory(dir)))
     path = working_directory(dir)
 
-    case mime_type(path)
+    case content_type
     when *ARCHIVE_MIME_TYPES
       destination = File.join([dir, 'archive'])
       extract_archive(path, destination)
@@ -187,12 +184,13 @@ class Job < ApplicationRecord
     path = working_directory(dir)
     target = url
     response = nil
+    digest = Digest::SHA256.new
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
 
     (MAX_REDIRECTS + 1).times do
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise DownloadLimitError, "download timed out" if remaining <= 0
-      response = fetch(target, path, timeout: remaining, max_size: max_size)
+      response = fetch(target, path, digest: digest, timeout: remaining, max_size: max_size)
       raise DownloadLimitError, "download timed out" if response.timed_out?
       break unless REDIRECT_CODES.include?(response.code)
       location = response.headers && response.headers["Location"]
@@ -203,11 +201,11 @@ class Job < ApplicationRecord
     raise DownloadError, "too many redirects" if REDIRECT_CODES.include?(response.code)
     raise DownloadError, "unexpected response #{response.code}" unless response.code == 200
 
-    Digest::SHA256.file(path).hexdigest
+    digest.hexdigest
   end
 
   # Redirects are followed by the caller so every hop gets the same checks.
-  def fetch(target, path, timeout:, max_size:)
+  def fetch(target, path, digest:, timeout:, max_size:)
     uri = URI.parse(target)
     raise DownloadError, "unsupported url" unless uri.is_a?(URI::HTTP) && uri.hostname.present?
 
@@ -224,6 +222,7 @@ class Job < ApplicationRecord
         next unless streamed.code == 200
         size += chunk.bytesize
         next :abort if size > max_size
+        digest.update(chunk)
         file.write(chunk)
       end
       request.run
