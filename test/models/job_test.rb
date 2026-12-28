@@ -10,6 +10,39 @@ class JobTest < ActiveSupport::TestCase
     @job = Job.create(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip', sidekiq_id: '123', ip: '123.456.78.9')
   end
 
+  test 'clean_up deletes finished jobs older than a week in oldest-first batches' do
+    freeze_time do
+      Job.insert_all!(Array.new(1_000) { { url: @job.url, status: 'complete', created_at: 9.days.ago } })
+      failed = Job.create!(url: @job.url, status: 'error', created_at: 8.days.ago)
+      working = Job.create!(url: @job.url, status: 'working', created_at: 9.days.ago)
+      boundary = Job.create!(url: @job.url, status: 'complete', created_at: 1.week.ago)
+
+      remaining = []
+      observer = lambda do |*args|
+        if args.last[:sql].start_with?('DELETE FROM "jobs"')
+          remaining << Job.where('created_at < ?', 1.week.ago).pluck(:id).sort
+        end
+      end
+      ActiveSupport::Notifications.subscribed(observer, 'sql.active_record') { Job.clean_up }
+
+      assert_equal [[failed.id, working.id].sort, [working.id]], remaining
+      assert Job.exists?(boundary.id)
+    end
+  end
+
+  test 'clean_up preserves a job that resumes work after selection' do
+    @job.update!(status: 'error', created_at: 8.days.ago)
+    observer = lambda do |*args|
+      if args.last[:sql].start_with?('SELECT "jobs"."id"')
+        @job.update_columns(status: 'working')
+      end
+    end
+
+    ActiveSupport::Notifications.subscribed(observer, 'sql.active_record') { Job.clean_up }
+
+    assert_equal 'working', @job.reload.status
+  end
+
   test 'check_statuses updates changed jobs without reloading each job' do
     @job.update!(status: 'queued')
     working = Job.create!(url: 'https://example.com/b.zip', status: 'working', sidekiq_id: '456')
