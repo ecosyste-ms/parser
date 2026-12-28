@@ -116,13 +116,28 @@ class Job < ApplicationRecord
     return { manifests: results.map{|m| normalize_manifest(m) }}
   end
 
-  # Re-streams the archive as uncompressed tar so the unpacked size can be
-  # counted before it reaches disk; rlimit_fsize covers sparse entries.
   def extract_archive(path, destination)
+    exclusions = Bibliothecary.configuration.ignored_dir_names.flat_map { |name| ["--exclude", "*/#{name}/*"] }
+    unless unpack_archive(path, destination, exclusions)
+      # A kept hardlink can refer to an excluded file.
+      FileUtils.remove_entry(destination)
+      unpack_archive(path, destination, [])
+    end
+
+    # symlinks could point the parser at files outside the archive
+    Dir.glob("**/*", File::FNM_DOTMATCH, base: destination).each do |entry|
+      entry = File.join(destination, entry)
+      File.delete(entry) if File.symlink?(entry)
+    end
+  end
+
+  # Count the full tar stream before filtering. rlimit_fsize covers sparse entries.
+  def unpack_archive(path, destination, exclusions)
     FileUtils.mkdir(destination)
 
     IO.popen(["bsdtar", "-cf", "-", "@#{path}"], "rb", err: File::NULL) do |source|
-      IO.popen(["bsdtar", "--strip-components=1", "-xf", "-", "-C", destination], "wb", err: File::NULL, rlimit_fsize: MAX_EXTRACTED_SIZE) do |sink|
+      command = ["bsdtar", *exclusions, "--strip-components=1", "-xf", "-", "-C", destination]
+      IO.popen(command, "wb", err: File::NULL, rlimit_fsize: MAX_EXTRACTED_SIZE) do |sink|
         copied = IO.copy_stream(source, sink, MAX_EXTRACTED_SIZE)
         if copied == MAX_EXTRACTED_SIZE && !source.eof?
           raise ExtractError, "archive unpacks to more than #{MAX_EXTRACTED_SIZE} bytes"
@@ -131,12 +146,7 @@ class Job < ApplicationRecord
         # extractor exited early; its exit status is checked below
       end
       raise ExtractError, "archive contains a file larger than #{MAX_EXTRACTED_SIZE} bytes" if $?.signaled?
-    end
-
-    # symlinks could point the parser at files outside the archive
-    Dir.glob("**/*", File::FNM_DOTMATCH, base: destination).each do |entry|
-      entry = File.join(destination, entry)
-      File.delete(entry) if File.symlink?(entry)
+      $?.success?
     end
   end
 
