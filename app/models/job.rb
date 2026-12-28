@@ -76,7 +76,8 @@ class Job < ApplicationRecord
       Dir.mktmpdir do |dir|
         limits = inline ? { timeout: INLINE_TIMEOUT, max_size: INLINE_MAX_SIZE } : {}
         sha256 = download_file(dir, **limits)
-        archive = archive?(working_directory(dir))
+        content_type = mime_type(working_directory(dir))
+        archive = ARCHIVE_MIME_TYPES.include?(content_type)
         return parse_dependencies_async if inline && archive
 
         # single file results depend on the url's filename, so only archives are reused
@@ -84,7 +85,7 @@ class Job < ApplicationRecord
           results = existing_job.results
         else
           Timeout::timeout(5.minutes) do
-            results = parse_dependencies(dir)
+            results = parse_dependencies(dir, content_type)
           end
         end
         update!(results: results, status: 'complete', sha256: sha256)
@@ -95,14 +96,10 @@ class Job < ApplicationRecord
     end
   end
 
-  def archive?(path)
-    ARCHIVE_MIME_TYPES.include?(mime_type(path))
-  end
-
-  def parse_dependencies(dir)
+  def parse_dependencies(dir, content_type = mime_type(working_directory(dir)))
     path = working_directory(dir)
 
-    case mime_type(path)
+    case content_type
     when *ARCHIVE_MIME_TYPES
       destination = File.join([dir, 'archive'])
       extract_archive(path, destination)

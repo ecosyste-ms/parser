@@ -164,6 +164,17 @@ class JobTest < ActiveSupport::TestCase
     end
   end
 
+  test 'inline parsing checks the MIME type once' do
+    job = Job.create!(url: 'https://example.com/package.json')
+    stub_request(:get, job.url).to_return(body: '{"dependencies":{"left-pad":"1.0.0"}}')
+    job.expects(:mime_type).once.returns('application/json')
+
+    job.perform_dependency_parsing(inline: true)
+
+    assert_equal 'complete', job.status
+    assert_equal ['package.json'], job.results['manifests'].pluck('path')
+  end
+
   context 'result reuse' do
     should 'not reuse single file results across filenames' do
       body = '{"dependencies":{"left-pad":"1.0.0"}}'
