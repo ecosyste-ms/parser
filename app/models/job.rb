@@ -29,20 +29,22 @@ class Job < ApplicationRecord
   end
 
   def self.check_statuses
-    Job.where(status: ["queued", "working"]).find_each(&:check_status)
+    Job.where(status: ["queued", "working"]).find_each do |job|
+      job.check_status(refresh: false)
+    end
   end
 
-  def check_status
+  def check_status(refresh: true)
     return if sidekiq_id.blank?
     return if finished?
     current_status = fetch_status.to_s
+    if current_status != status
+      Job.where(id: id)
+         .where("status IS NULL OR status NOT IN (?)", FINISHED_STATUSES)
+         .update_all(status: current_status, updated_at: Time.current)
+    end
     # The worker may have finished before Sidekiq reports the change.
-    return reload if current_status == status
-
-    Job.where(id: id)
-       .where("status IS NULL OR status NOT IN (?)", FINISHED_STATUSES)
-       .update_all(status: current_status, updated_at: Time.current)
-    reload
+    reload if refresh
   end
 
   def fetch_status
