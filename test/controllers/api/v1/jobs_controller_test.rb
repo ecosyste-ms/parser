@@ -28,7 +28,7 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
       post api_v1_jobs_path, params: { url: 'https://example.com/package.json' }
     end
 
-    job = Job.last
+    job = submitted_job
     assert_equal 'complete', job.status
     assert_equal ['package.json'], job.results['manifests'].map { |m| m['path'] }
   end
@@ -63,11 +63,15 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
         assert_response :redirect
 
         refute File.exist?('INJECTED'), 'injected command ran'
-        job = Job.last
+        job = submitted_job
         assert_equal 'complete', job.status
         yield job
       end
     end
+  end
+
+  def submitted_job
+    Job.find(File.basename(URI(response.location).path))
   end
 
   def gzipped_tarball(files)
