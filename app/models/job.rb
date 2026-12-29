@@ -60,17 +60,25 @@ class Job < ApplicationRecord
     FINISHED_STATUSES.include?(status)
   end
 
-  def start_dependency_parsing
-    if fast_parse?
-      perform_dependency_parsing(inline: true)
-    else
-      parse_dependencies_async
+  def submit
+    inline = url.present? && fast_parse?
+    self.sidekiq_id = SecureRandom.hex(12) unless inline
+    return false unless save
+
+    Job.current_transaction.after_commit do
+      inline ? perform_dependency_parsing(inline: true) : parse_dependencies_async
     end
+    true
   end
 
   def parse_dependencies_async
-    sidekiq_id = ParseDependenciesWorker.perform_async(id)
-    update(sidekiq_id: sidekiq_id)
+    update!(sidekiq_id: SecureRandom.hex(12)) if sidekiq_id.blank?
+    jid = ParseDependenciesWorker.set(jid: sidekiq_id).perform_async(id)
+  ensure
+    # A worker may already have finished when the Redis acknowledgement is lost.
+    if !jid && sidekiq_id
+      Job.where(id: id, status: 'pending', sidekiq_id: sidekiq_id).update_all(sidekiq_id: nil)
+    end
   end
 
   def fast_parse?

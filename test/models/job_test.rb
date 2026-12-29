@@ -74,9 +74,24 @@ class JobTest < ActiveSupport::TestCase
     assert_equal 'error', @job.reload.status
   end
 
-  test 'parse_dependencies_async' do
-    ParseDependenciesWorker.expects(:perform_async).with(@job.id)
-    @job.parse_dependencies_async
+  test 'a submission reaches the worker only after the outer commit' do
+    job = Job.new(url: @job.url, status: 'pending')
+    assert_difference -> { ParseDependenciesWorker.jobs.size }, 1 do
+      Job.transaction do
+        assert job.submit
+        refute ParseDependenciesWorker.jobs.any? { |item| item['jid'] == job.sidekiq_id }
+      end
+    end
+    assert_equal job.sidekiq_id, ParseDependenciesWorker.jobs.last.fetch('jid')
+  end
+
+  test 'a rolled back submission never reaches the worker' do
+    assert_no_difference -> { ParseDependenciesWorker.jobs.size } do
+      Job.transaction do
+        Job.new(url: @job.url, status: 'pending').submit
+        raise ActiveRecord::Rollback
+      end
+    end
   end
 
   test 'parse_dependencies' do
