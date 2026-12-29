@@ -96,9 +96,8 @@ class JobTest < ActiveSupport::TestCase
 
   test 'parse_dependencies' do
     Dir.mktmpdir do |dir|
-      FileUtils.cp(File.join(file_fixture_path, 'main.zip'), @job.working_directory(dir))
       @job.expects(:extract_archive).never
-      results = @job.parse_dependencies(dir)
+      results = @job.parse_dependencies(file_fixture('main.zip').to_s, dir)
 
       assert_equal results[:manifests], [
         {
@@ -142,8 +141,7 @@ class JobTest < ActiveSupport::TestCase
     @job = Job.create(url: 'https://repo.clojars.org/vald-client-clj/vald-client-clj/v1.5.6/vald-client-clj-v1.5.6.jar', sidekiq_id: '123', ip: '123.456.78.9')
 
     Dir.mktmpdir do |dir|
-      FileUtils.cp(File.join(file_fixture_path, 'vald-client-clj-v1.5.6.jar'), @job.working_directory(dir))
-      results = @job.parse_dependencies(dir)
+      results = @job.parse_dependencies(file_fixture('vald-client-clj-v1.5.6.jar').to_s, dir)
       
       assert_equal results[:manifests][1], {:ecosystem=>"maven",
         :path=>"maven/vald-client-clj/vald-client-clj/pom.xml",
@@ -161,15 +159,54 @@ class JobTest < ActiveSupport::TestCase
     end
   end
 
-  test 'download_file' do
+  test 'worker computes the digest during the download' do
+    memory = Tempfile.new('download', binmode: true)
+    path = memory.path
+    Tempfile.expects(:new).with('parser-', '/dev/shm', binmode: true).returns(memory)
     stub_request(:get, "https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip")
       .to_return({ status: 200, body: file_fixture('main.zip') })
 
-    Dir.mktmpdir do |dir|
-      Digest::SHA256.expects(:file).never
-      sha256 = @job.download_file(dir)
-      assert_equal sha256, '826d05d1869c3aa66dce47e6f79fc6800f72d34b706adba1eecd0d2d5e98e17b'
-    end
+    Digest::SHA256.expects(:file).never
+    ParseDependenciesWorker.new.perform(@job.id)
+    refute File.exist?(path)
+    assert_equal '826d05d1869c3aa66dce47e6f79fc6800f72d34b706adba1eecd0d2d5e98e17b', @job.reload.sha256
+  end
+
+  test 'worker parses a spilled archive without downloading it again' do
+    memory = Tempfile.new('download', binmode: true)
+    path = memory.path
+    Tempfile.expects(:new).with('parser-', '/dev/shm', binmode: true).returns(memory)
+    memory.expects(:write).raises(Errno::ENOSPC)
+    archive = file_fixture('main.zip').binread
+    request = stub_request(:get, @job.url).to_return(body: archive)
+
+    ParseDependenciesWorker.new.perform(@job.id)
+
+    assert_requested request, times: 1
+    refute File.exist?(path)
+    assert_equal Digest::SHA256.hexdigest(archive), @job.reload.sha256
+    assert_includes @job.results.fetch('manifests').pluck('path'), 'package.json'
+  end
+
+  test 'a failed spill cleans up both files and records a worker error' do
+    memory = Tempfile.new('download', binmode: true)
+    path = memory.path
+    Tempfile.expects(:new).with('parser-', '/dev/shm', binmode: true).returns(memory)
+    memory.expects(:write).raises(Errno::ENOSPC)
+    disk = nil
+    IO.expects(:copy_stream).with do |source, destination, _|
+      disk = destination
+      File.write(disk, 'partial')
+      source == path
+    end.raises(Errno::ENOSPC)
+    stub_request(:get, @job.url).to_return(body: file_fixture('main.zip').binread)
+
+    ParseDependenciesWorker.new.perform(@job.id)
+
+    assert_equal 'error', @job.reload.status
+    assert_includes @job.results.fetch('error'), 'ENOSPC'
+    refute File.exist?(path)
+    refute File.exist?(disk)
   end
 
   context 'download restrictions' do
@@ -365,7 +402,7 @@ class JobTest < ActiveSupport::TestCase
       tar.mkdir('b/package.json/', 0755)
     end
     Dir.mktmpdir do |dir|
-      path = @job.working_directory(dir)
+      path = File.join(dir, 'download')
       File.binwrite(path, ActiveSupport::Gzip.compress(io.string))
       assert_raises(ArchiveEntries::NeedsExtraction) do
         ArchiveEntries.new(path, Job::MAX_EXTRACTED_SIZE).each { |_, _| }
@@ -433,7 +470,7 @@ class JobTest < ActiveSupport::TestCase
       ["node_modules/#{path}", '{}']
     end
     Dir.mktmpdir do |dir|
-      path = @job.working_directory(dir)
+      path = File.join(dir, 'download')
       File.binwrite(path, ActiveSupport::Gzip.compress(tar_with(files)))
       destination = File.join(dir, 'archive')
       @job.extract_archive(path, destination)

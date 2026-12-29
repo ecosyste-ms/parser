@@ -25,6 +25,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    shm_size: 2gb
     command: bundle exec sidekiq -C config/sidekiq.yml
     environment:
       - RAILS_ENV=development

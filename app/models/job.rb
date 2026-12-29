@@ -89,38 +89,34 @@ class Job < ApplicationRecord
   # inline runs inside the web request, so anything slow, large or archived
   # is handed to the worker instead.
   def perform_dependency_parsing(inline: false)
-    begin
-      Dir.mktmpdir do |dir|
-        limits = inline ? { timeout: INLINE_TIMEOUT, max_size: INLINE_MAX_SIZE } : {}
-        sha256 = download_file(dir, **limits)
-        content_type = mime_type(working_directory(dir))
-        archive = ARCHIVE_MIME_TYPES.include?(content_type)
-        return parse_dependencies_async if inline && archive
+    sha256, results = DownloadFile.open(memory: !inline) do |file, dir|
+      limits = inline ? { timeout: INLINE_TIMEOUT, max_size: INLINE_MAX_SIZE } : {}
+      sha256 = download_file(file, **limits)
+      path = file.path
+      content_type = mime_type(path)
+      archive = ARCHIVE_MIME_TYPES.include?(content_type)
+      return parse_dependencies_async if inline && archive
 
-        # single file results depend on the url's filename, so only archives are reused
-        if archive && (existing_job = Job.find_by(sha256: sha256, status: 'complete', parser_revision: PARSER_REVISION))
-          results = existing_job.results
-        else
-          Timeout::timeout(5.minutes) do
-            results = parse_dependencies(dir, content_type)
-          end
-        end
-        update!(results: results, status: 'complete', sha256: sha256, parser_revision: PARSER_REVISION)
+      # Single file results depend on the URL's filename.
+      if archive && (existing_job = Job.find_by(sha256: sha256, status: 'complete', parser_revision: PARSER_REVISION))
+        results = existing_job.results
+      else
+        results = Timeout.timeout(5.minutes) { parse_dependencies(path, dir, content_type) }
       end
-    rescue => e
-      return parse_dependencies_async if inline && e.is_a?(DownloadLimitError)
-      update(results: {error: e.inspect}, status: 'error')
+      [sha256, results]
     end
+    update!(results: results, status: 'complete', sha256: sha256, parser_revision: PARSER_REVISION)
+  rescue => e
+    return parse_dependencies_async if inline && e.is_a?(DownloadLimitError)
+    update(results: {error: e.inspect}, status: 'error')
   end
 
-  def parse_dependencies(dir, content_type = mime_type(working_directory(dir)))
-    path = working_directory(dir)
-
+  def parse_dependencies(path, dir, content_type = mime_type(path))
     case content_type
     when *ARCHIVE_MIME_TYPES
       results = analyse_archive(path, File.join(dir, 'archive'))
     when "text/plain", "application/json" # TODO there will be other mime types that need to be supported here
-      results = Bibliothecary.analyse_file(basename, File.open(path).read)
+      results = Bibliothecary.analyse_file(basename, File.read(path))
     else
       results = []
     end
@@ -206,8 +202,7 @@ class Job < ApplicationRecord
     hash
   end
 
-  def download_file(dir, timeout: DOWNLOAD_TIMEOUT, max_size: MAX_DOWNLOAD_SIZE)
-    path = working_directory(dir)
+  def download_file(file, timeout: DOWNLOAD_TIMEOUT, max_size: MAX_DOWNLOAD_SIZE)
     target = url
     response = nil
     digest = Digest::SHA256.new
@@ -216,7 +211,7 @@ class Job < ApplicationRecord
     (MAX_REDIRECTS + 1).times do
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise DownloadLimitError, "download timed out" if remaining <= 0
-      response = fetch(target, path, digest: digest, timeout: remaining, max_size: max_size)
+      response = fetch(target, file, digest: digest, timeout: remaining, max_size: max_size)
       raise DownloadLimitError, "download timed out" if response.timed_out?
       break unless REDIRECT_CODES.include?(response.code)
       location = response.headers && response.headers["Location"]
@@ -231,7 +226,7 @@ class Job < ApplicationRecord
   end
 
   # Redirects are followed by the caller so every hop gets the same checks.
-  def fetch(target, path, digest:, timeout:, max_size:)
+  def fetch(target, file, digest:, timeout:, max_size:)
     uri = URI.parse(target)
     raise DownloadError, "unsupported url" unless uri.is_a?(URI::HTTP) && uri.hostname.present?
 
@@ -242,17 +237,15 @@ class Job < ApplicationRecord
     options[:resolve] = resolve_list if resolve_list
 
     size = 0
-    response = File.open(path, "wb") do |file|
-      request = Typhoeus::Request.new(uri.to_s, options)
-      request.on_body do |chunk, streamed|
-        next unless streamed.code == 200
-        size += chunk.bytesize
-        next :abort if size > max_size
-        digest.update(chunk)
-        file.write(chunk)
-      end
-      request.run
+    request = Typhoeus::Request.new(uri.to_s, options)
+    request.on_body do |chunk, streamed|
+      next unless streamed.code == 200
+      size += chunk.bytesize
+      next :abort if size > max_size
+      digest.update(chunk)
+      file.write(chunk)
     end
+    response = request.run
 
     raise DownloadLimitError, "download larger than #{max_size} bytes" if size > max_size
     response
@@ -295,11 +288,6 @@ class Job < ApplicationRecord
 
   def single_parsable_file?
     Bibliothecary.identify_manifests([basename]).any?
-  end
-
-  def working_directory(dir)
-    # fixed name: the URL basename is attacker-controlled
-    File.join([dir, "download"])
   end
 
   def basename
