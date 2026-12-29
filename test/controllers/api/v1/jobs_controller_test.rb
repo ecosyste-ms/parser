@@ -22,11 +22,46 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test 'submit a job' do
-    assert_no_queries_match(/SELECT .* FROM "jobs"/i) do
+    assert_no_queries_match(/SELECT .* FROM "jobs"|UPDATE "jobs"/i) do
       post api_v1_jobs_path(url: 'https://github.com/ecosyste-ms/digest/archive/refs/heads/main.zip')
     end
-    assert_response :redirect
+    assert_response :found
     assert_match /\/api\/v1\/jobs\//, @response.location
+    job = submitted_job
+    payload = ParseDependenciesWorker.jobs.last
+    assert_equal [job.id], payload.fetch('args')
+    assert_equal payload.fetch('jid'), job.sidekiq_id
+    Sidekiq::Status.expects(:status).with(job.sidekiq_id).returns(:queued)
+    follow_redirect!
+    assert_equal 'queued', response.parsed_body.fetch('status')
+    assert_equal job.sidekiq_id, response.parsed_body.fetch('sidekiq_id')
+  end
+
+  test 'a rejected enqueue leaves no phantom Sidekiq ID' do
+    ParseDependenciesWorker.expects(:client_push).returns(nil)
+    post api_v1_jobs_path(url: 'https://example.com/archive.zip')
+    assert_response :found
+    follow_redirect!
+    assert_equal 'pending', response.parsed_body.fetch('status')
+    assert_nil response.parsed_body.fetch('sidekiq_id')
+  end
+
+  test 'a lost enqueue acknowledgement cannot undo worker completion' do
+    url = 'https://example.com/archive.zip'
+    stub_request(:get, url).to_return(body: file_fixture('main.zip').binread)
+    client = Object.new
+    def client.perform_async(id)
+      ParseDependenciesWorker.new.perform(id)
+      raise IOError, 'connection lost'
+    end
+    ParseDependenciesWorker.expects(:set).returns(client)
+
+    post api_v1_jobs_path(url: url)
+    assert_response :internal_server_error
+    job = Job.find_by!(url: url)
+    assert_equal 'complete', job.status
+    assert_not_empty job.results.fetch('manifests')
+    assert_not_nil job.sidekiq_id
   end
 
   test 'shell metacharacters in a gzip url are not executed' do
@@ -49,6 +84,7 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
 
     job = submitted_job
     assert_equal 'complete', job.status
+    assert_nil job.sidekiq_id
     assert_equal ['package.json'], job.results['manifests'].map { |m| m['path'] }
   end
 
@@ -67,8 +103,28 @@ class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
       assert_difference -> { ParseDependenciesWorker.jobs.size }, 1 do
         post api_v1_jobs_path, params: { url: url }
       end
-      assert_equal 'pending', Job.find_by(url: url).status
+      assert_equal 'pending', submitted_job.status
+      assert_equal ParseDependenciesWorker.jobs.last.fetch('jid'), submitted_job.sidekiq_id
     end
+  end
+
+  test 'a failed inline archive handoff records the error without a Sidekiq ID' do
+    url = 'https://example.com/archive/package.json'
+    stub_request(:get, url).to_return(body: file_fixture('main.zip').binread)
+    ParseDependenciesWorker.expects(:client_push).raises(IOError)
+    post api_v1_jobs_path(url: url)
+    assert_response :found
+    assert_equal 'error', submitted_job.status
+    assert_nil submitted_job.sidekiq_id
+  end
+
+  test 'a failed handoff after an inline timeout clears the Sidekiq ID' do
+    url = 'https://example.com/slow/package.json'
+    stub_request(:get, url).to_timeout
+    ParseDependenciesWorker.expects(:client_push).raises(IOError)
+    post api_v1_jobs_path(url: url)
+    assert_response :internal_server_error
+    assert_nil Job.find_by!(url: url).sidekiq_id
   end
 
   def assert_no_injection(filename, body)
