@@ -221,6 +221,7 @@ class Job < ApplicationRecord
 
     raise DownloadError, "too many redirects" if REDIRECT_CODES.include?(response.code)
     raise DownloadError, "unexpected response #{response.code}" unless response.code == 200
+    raise DownloadError, "incomplete download: #{response.return_code}" unless response.return_code == :ok
 
     digest.hexdigest
   end
