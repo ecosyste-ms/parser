@@ -8,10 +8,10 @@ class Job < ApplicationRecord
   FINISHED_STATUSES = ["complete", "error"]
   PARSER_REVISION = Bundler.locked_gems.dependencies.fetch("ecosystems-bibliothecary").source.revision
   ARCHIVE_MIME_TYPES = ["application/zip", "application/java-archive", "application/gzip"]
-  DOWNLOAD_TIMEOUT = 60
+  DOWNLOAD_TIMEOUT = 20
   INLINE_TIMEOUT = 10
   INLINE_MAX_SIZE = 10.megabytes
-  MAX_DOWNLOAD_SIZE = 250.megabytes
+  MAX_DOWNLOAD_SIZE = 50.megabytes
   MAX_EXTRACTED_SIZE = 1.gigabyte
   MAX_REDIRECTS = 5
   REDIRECT_CODES = [301, 302, 303, 307, 308]
@@ -230,7 +230,7 @@ class Job < ApplicationRecord
     uri = URI.parse(target)
     raise DownloadError, "unsupported url" unless uri.is_a?(URI::HTTP) && uri.hostname.present?
 
-    options = { followlocation: false, timeout_ms: (timeout * 1000).ceil }
+    options = { followlocation: false, timeout_ms: (timeout * 1000).ceil, maxfilesize: max_size }
     pinned = public_addresses(uri.hostname)
     # pin the checked addresses so curl cannot re-resolve to a different one
     resolve_list = Ethon::Curl.slist_append(nil, "#{uri.hostname}:#{uri.port}:#{pinned.join(',')}") if pinned
@@ -247,7 +247,9 @@ class Job < ApplicationRecord
     end
     response = request.run
 
-    raise DownloadLimitError, "download larger than #{max_size} bytes" if size > max_size
+    if size > max_size || (response.code == 200 && response.return_code == :filesize_exceeded)
+      raise DownloadLimitError, "download larger than #{max_size} bytes"
+    end
     response
   ensure
     Ethon::Curl.slist_free_all(resolve_list) if resolve_list
