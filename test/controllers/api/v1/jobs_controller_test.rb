@@ -2,6 +2,19 @@ require 'test_helper'
 require 'rubygems/package'
 
 class ApiV1JobsControllerTest < ActionDispatch::IntegrationTest
+  test 'returns archive metadata paths alongside manifests through the job API' do
+    url = 'https://example.com/repo.tgz'
+    body = gzipped_tarball('repo/README.md' => 'docs', 'repo/.github/FUNDING.yml' => 'github: owner',
+                           'repo/src/package.json' => '{}')
+    stub_request(:get, url).to_return(body: body)
+    Sidekiq::Testing.inline! { post api_v1_jobs_path, params: { url: url } }
+    follow_redirect!
+
+    results = response.parsed_body.fetch('results')
+    assert_equal %w[.github/FUNDING.yml README.md], results.fetch('metadata_paths')
+    assert_equal ['src/package.json'], results.fetch('manifests').pluck('path')
+  end
+
   test 'formats lists each ecosystem returned for a shared lockfile name' do
     url = 'https://example.com/requirements.tgz'
     body = gzipped_tarball(

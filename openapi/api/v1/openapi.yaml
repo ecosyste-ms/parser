@@ -79,6 +79,12 @@ components:
           type: string
         results:
           type: object
+          properties:
+            metadata_paths:
+              type: array
+              description: Candidate metadata paths relative to the archive's top-level directory, like manifest paths. Single-file jobs, older cached results and archives with invalid or oversized path lists can omit this field.
+              items:
+                type: string
         created_at:
           type: string
           format: date-time
