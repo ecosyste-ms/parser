@@ -60,20 +60,20 @@ class Job < ApplicationRecord
     FINISHED_STATUSES.include?(status)
   end
 
-  def submit
-    inline = url.present? && fast_parse?
+  def submit(repository_id: nil)
+    inline = repository_id.nil? && url.present? && fast_parse?
     self.sidekiq_id = SecureRandom.hex(12) unless inline
     return false unless save
 
     Job.current_transaction.after_commit do
-      inline ? perform_dependency_parsing(inline: true) : parse_dependencies_async
+      inline ? perform_dependency_parsing(inline: true) : parse_dependencies_async(repository_id)
     end
     true
   end
 
-  def parse_dependencies_async
+  def parse_dependencies_async(repository_id = nil)
     update!(sidekiq_id: SecureRandom.hex(12)) if sidekiq_id.blank?
-    jid = ParseDependenciesWorker.set(jid: sidekiq_id).perform_async(id)
+    jid = ParseDependenciesWorker.set(jid: sidekiq_id).perform_async(*[id, repository_id].compact)
   ensure
     # A worker may already have finished when the Redis acknowledgement is lost.
     if !jid && sidekiq_id
@@ -88,10 +88,17 @@ class Job < ApplicationRecord
 
   # inline runs inside the web request, so anything slow, large or archived
   # is handed to the worker instead.
-  def perform_dependency_parsing(inline: false)
+  def perform_dependency_parsing(inline: false, repository_id: nil)
     sha256, results = DownloadFile.open(memory: !inline) do |file, dir|
       limits = inline ? { timeout: INLINE_TIMEOUT, max_size: INLINE_MAX_SIZE } : {}
-      sha256 = download_file(file, **limits)
+      begin
+        sha256 = download_file(file, **limits)
+      rescue DownloadLimitError
+        raise unless repository_id && !inline
+
+        file.close
+        break [nil, parse_github_tree(repository_id)]
+      end
       path = file.path
       content_type = mime_type(path)
       archive = ARCHIVE_MIME_TYPES.include?(content_type)
@@ -109,6 +116,16 @@ class Job < ApplicationRecord
   rescue => e
     return parse_dependencies_async if inline && e.is_a?(DownloadLimitError)
     update(results: {error: e.inspect}, status: 'error')
+  end
+
+  def parse_github_tree(repository_id)
+    entries = GithubTreeEntries.new(self, repository_id)
+    manifests = Timeout.timeout(5.minutes) { Bibliothecary.analyse_entries(entries) }
+    files = manifests.map { |manifest| normalize_manifest(manifest) }
+    if files.any? { |file| file[:success] == false || !file[:dependencies].is_a?(Array) }
+      raise DownloadError, "incomplete manifest parse"
+    end
+    { manifests: files }
   end
 
   def parse_dependencies(path, dir, content_type = mime_type(path))

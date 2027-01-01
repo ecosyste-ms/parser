@@ -95,6 +95,8 @@ components:
           type: string
         sha256:
           type: string
+          nullable: true
+          description: SHA-256 of the downloaded file or archive. This field is null until the download succeeds and stays null when Parser fetches individual manifests instead of the archive.
     Format:
       type: object
       additionalProperties:
