@@ -363,6 +363,25 @@ class JobTest < ActiveSupport::TestCase
     end
   end
 
+  test 'includes candidate metadata paths without requiring a manifest' do
+    body = tar_with('pkg/README.md' => 'docs', 'pkg/.github/SECURITY.md' => 'policy',
+                    'pkg/docs/help.md' => 'help', 'pkg/lib/code.rb' => 'code')
+    stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+    @job.perform_dependency_parsing
+
+    assert_equal [], @job.reload.results.fetch('manifests')
+    assert_equal %w[.github/SECURITY.md README.md docs/help.md], @job.results.fetch('metadata_paths')
+  end
+
+  test 'omits oversized path lists without losing manifests' do
+    body = tar_with('pkg/package.json' => '{}', 'pkg/a"b' => 'docs')
+    stub_request(:get, @job.url).to_return(body: ActiveSupport::Gzip.compress(body))
+    stub_const(ArchiveEntries, :MAX_METADATA_BYTES, 22) { @job.perform_dependency_parsing }
+
+    assert_equal ['package.json'], @job.reload.results.fetch('manifests').pluck('path')
+    refute @job.results.key?('metadata_paths')
+  end
+
   test 'streams past unrelated files and associates a lockfile before its manifest' do
     body = tar_with(
       'pkg/z/package.json' => '{}',
@@ -522,6 +541,8 @@ class JobTest < ActiveSupport::TestCase
       Gem::Package::TarWriter.new(io) do |tar|
         tar.add_symlink('pkg/package.json', outside.path, 0644)
         tar.add_symlink('pkg/linked', File.dirname(outside.path), 0755)
+        tar.add_file_simple('pkg/docs/README.md', 0644, 4) { |f| f.write('docs') }
+        tar.add_file_simple('pkg/.github/SECURITY.md', 0644, 4) { |f| f.write('help') }
         tar.add_file_simple('pkg/Gemfile', 0644, 10) { |f| f.write("gem 'rake'") }
       end
 
@@ -531,6 +552,7 @@ class JobTest < ActiveSupport::TestCase
 
       assert_equal 'complete', job.status
       assert_equal ['Gemfile'], job.results['manifests'].map { |m| m['path'] }
+      assert_equal %w[.github/SECURITY.md Gemfile docs/README.md], job.results.fetch('metadata_paths')
     end
   end
 

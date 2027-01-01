@@ -114,21 +114,23 @@ class Job < ApplicationRecord
   def parse_dependencies(path, dir, content_type = mime_type(path))
     case content_type
     when *ARCHIVE_MIME_TYPES
-      results = analyse_archive(path, File.join(dir, 'archive'))
+      results, metadata_paths = analyse_archive(path, File.join(dir, 'archive'))
     when "text/plain", "application/json" # TODO there will be other mime types that need to be supported here
       results = Bibliothecary.analyse_file(basename, File.read(path))
     else
       results = []
     end
 
-    return { manifests: results.map{|m| normalize_manifest(m) }}
+    { manifests: results.map{|m| normalize_manifest(m) }, metadata_paths: metadata_paths }.compact
   end
 
   def analyse_archive(path, destination)
-    Bibliothecary.analyse_entries(ArchiveEntries.new(path, MAX_EXTRACTED_SIZE))
+    entries = ArchiveEntries.new(path, MAX_EXTRACTED_SIZE)
+    manifests = Bibliothecary.analyse_entries(entries)
+    [manifests, entries.metadata_paths]
   rescue ArchiveEntries::NeedsExtraction
-    extract_archive(path, destination)
-    Bibliothecary.analyse(destination)
+    metadata_paths = extract_archive(path, destination)
+    [Bibliothecary.analyse(destination), metadata_paths]
   end
 
   def extract_archive(path, destination)
@@ -140,10 +142,14 @@ class Job < ApplicationRecord
     end
 
     # symlinks could point the parser at files outside the archive
-    Dir.glob("**/*", File::FNM_DOTMATCH, base: destination).each do |entry|
-      entry = File.join(destination, entry)
-      File.delete(entry) if File.symlink?(entry)
+    files = Dir.glob("**/*", File::FNM_DOTMATCH, base: destination)
+    files.select! do |entry|
+      full_path = File.join(destination, entry)
+      stat = File.lstat(full_path)
+      File.delete(full_path) if stat.symlink?
+      stat.file?
     end
+    ArchiveEntries.metadata_paths(files)
   end
 
   # Count the full tar stream before filtering. rlimit_fsize covers sparse entries.

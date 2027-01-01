@@ -6,6 +6,9 @@ class ArchiveEntries
   class NeedsExtraction < StandardError; end
 
   BLOCK_SIZE = 512
+  MAX_METADATA_BYTES = 16.kilobytes
+  attr_reader :metadata_paths
+
   # Offsets in the ustar headers emitted by bsdtar.
   HEADER_FIELDS = "Z100@124A12@156a1@345Z155"
   Header = Struct.new(:name, :size, :typeflag, :prefix) do
@@ -17,6 +20,20 @@ class ArchiveEntries
   def initialize(path, limit)
     @path = path
     @limit = limit
+  end
+
+  def self.metadata_paths(files)
+    candidates = []
+    budget = MAX_METADATA_BYTES - 1
+    files.each do |path|
+      return unless path.valid_encoding?
+      next if path.include?('/') && !path.match?(%r{\A(?:docs|\.github|\.gitlab|\.cursor)/}i)
+
+      budget -= path.to_json.bytesize + 1
+      return if budget.negative?
+      candidates << path
+    end
+    candidates.sort!
   end
 
   def each
@@ -58,6 +75,7 @@ class ArchiveEntries
       # Count the padding after the end marker just as extraction does.
       IO.copy_stream(source, File::NULL, remaining)
       raise_limit unless source.eof?
+      @metadata_paths = self.class.metadata_paths(paths.lazy.filter_map { |path, kind| path if kind == :file })
     end
     raise NeedsExtraction unless $?.success?
   end
