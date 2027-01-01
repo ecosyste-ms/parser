@@ -2,7 +2,7 @@ require "test_helper"
 
 class ParseDependenciesWorkerTest < ActiveSupport::TestCase
   test 'rejects an oversized Content-Length before receiving the body' do
-    job = download_response("Content-Length: #{51.megabytes}")
+    job = download_response("Content-Length: #{Job::MAX_DOWNLOAD_SIZE + 1}")
 
     assert_equal 'error', job.status
     assert_match 'download larger than', job.results['error']

@@ -11,7 +11,7 @@ class Job < ApplicationRecord
   DOWNLOAD_TIMEOUT = 20
   INLINE_TIMEOUT = 10
   INLINE_MAX_SIZE = 10.megabytes
-  MAX_DOWNLOAD_SIZE = 50.megabytes
+  MAX_DOWNLOAD_SIZE = 90.megabytes
   MAX_EXTRACTED_SIZE = 1.gigabyte
   MAX_REDIRECTS = 5
   REDIRECT_CODES = [301, 302, 303, 307, 308]
